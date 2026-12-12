@@ -1,0 +1,60 @@
+name: Build Reloc IPA
+
+on:
+  # 支持在 GitHub Actions 页面手动触发构建
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 查看 Xcode 版本
+        run: xcodebuild -version
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 注入 MFi-v3 凭据（如已配置 Secrets）
+        env:
+          MFI_CERT_B64: ${{ secrets.MFI_CERT_B64 }}
+          MFI_IDENTITY_B64: ${{ secrets.MFI_IDENTITY_B64 }}
+        run: |
+          mkdir -p Reloc/Resources/MFi
+          if [ -n "$MFI_CERT_B64" ] && [ -n "$MFI_IDENTITY_B64" ]; then
+            echo "$MFI_CERT_B64" | base64 --decode > Reloc/Resources/MFi/certificate.p7b
+            echo "$MFI_IDENTITY_B64" | base64 --decode > Reloc/Resources/MFi/identity.pk8
+            echo "已成功注入 MFi-v3 凭据文件。"
+          else
+            echo "::warning::未配置 MFI_CERT_B64 / MFI_IDENTITY_B64 Secrets，将构建不含 MFi 凭据的 IPA（安装后无法通过虚拟外设鉴权）。"
+          fi
+
+      - name: 生成 Xcode 工程
+        run: xcodegen generate
+
+      - name: 编译 Release 版本（iOS 真机）
+        run: |
+          xcodebuild build \
+            -project Reloc.xcodeproj \
+            -scheme Reloc \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: 打包未签名 IPA
+        run: |
+          rm -rf build/Payload && mkdir -p build/Payload
+          ditto build/DerivedData/Build/Products/Release-iphoneos/Reloc.app build/Payload/Reloc.app
+          (cd build && zip -qr Reloc.ipa Payload)
+          ls -lh build/Reloc.ipa
+
+      - name: 上传 IPA 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reloc-unsigned-ipa
+          path: build/Reloc.ipa
+          retention-days: 14
